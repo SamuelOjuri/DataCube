@@ -557,7 +557,9 @@ def run_periodic_checks(connection, monday):
     if archive.enabled():
         monitor.update('lifecycle', 'busy', job='periodic_lifecycle_check')
         try:
-            checked = archive.periodic_check(connection, monday)
+            checked = archive.periodic_check(connection, monday, limit=archive.PERIODIC_BATCH,
+                                             min_batch=archive.PERIODIC_BATCH,
+                                             max_wait_seconds=archive.PERIODIC_MAX_WAIT_SECONDS)
         except Exception as exc:
             # Claimed items stay leased for an hour, then fall due again.
             LOG.warning('Periodic lifecycle check failed: %s', type(exc).__name__)

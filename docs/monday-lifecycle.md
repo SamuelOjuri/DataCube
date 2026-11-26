@@ -391,8 +391,11 @@ Operational guarantees:
   each a queued job with 2-8 Monday reads and a full refresh for every project,
   cost about 60,000 Monday API calls a day.
 - When idle, the worker checks up to 200 due **active** items at a time, reading
-  their lifecycle state (no column values) 100 IDs per call, twice. About 37,000
-  items need roughly 800 calls a week. An unchanged subitem or hidden item, with
+  their lifecycle state (no column values) 100 IDs per call, twice. Items fall due
+  continuously, so it waits until 200 are due or the oldest due item has waited an
+  hour; checking whatever was due on each five-second idle pass read one or two
+  items per call and cost about 24,000 calls a day (November 2026). About 92,000
+  items need roughly 400 calls a day. An unchanged subitem or hidden item, with
   its stored row present and a subitem still under its stored parent, gets a fresh
   observation. An unchanged project with verified values keeps its observation
   and value verification, which a lifecycle read cannot re-establish; the check is

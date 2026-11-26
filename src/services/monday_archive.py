@@ -312,6 +312,10 @@ def recheck_active(connection, monday, job, observed, before, previous):
 
 
 PERIODIC_BATCH = 200
+# Items fall due continuously, about one every five seconds. Checking whatever was due on
+# each five-second idle pass read one or two items per call: about 24,000 calls a day.
+# The idle worker waits for a full batch, or until the oldest due item has waited this long.
+PERIODIC_MAX_WAIT_SECONDS = 3600
 PERIODIC_TRACKED = ('monday_state', 'blocked', 'state_verified_at', 'state_event_key')
 
 
@@ -344,7 +348,7 @@ def unchanged_active(table, observed, stored, state):
     return True
 
 
-def periodic_check(connection, monday, *, limit=PERIODIC_BATCH):
+def periodic_check(connection, monday, *, limit=PERIODIC_BATCH, min_batch=1, max_wait_seconds=None):
     """Check up to `limit` due active items' Monday lifecycle in bulk; returns the number claimed.
 
     Each item used to be its own queued job, with 2-8 Monday reads at 10 IDs per read and
@@ -353,17 +357,24 @@ def periodic_check(connection, monday, *, limit=PERIODIC_BATCH):
     projects with verified values keep their stored observation, and the check is
     audited. Anything else, such as a changed state, parent, subitem list or stored row,
     or a project without verified values, is queued for the existing per-item check.
+
+    Claims nothing while fewer than `min_batch` items are due, unless the oldest has
+    waited `max_wait_seconds`. The decision is made under the claim's row locks.
     """
     from scripts import order_value_monday_compare as compare
 
     with connection.transaction():
         claimed = connection.execute('''
-            SELECT l.*, e.payload->'activity_recovery' AS activity_recovery
+            SELECT l.*, e.payload->'activity_recovery' AS activity_recovery,
+                   extract(epoch FROM now()-l.recheck_after) AS waited_seconds
             FROM public.monday_item_lifecycle l
             LEFT JOIN public.monday_lifecycle_events e ON e.event_key=l.last_event_key
             WHERE l.monday_state='active' AND NOT l.blocked AND l.recheck_after<=now()
             ORDER BY l.recheck_after FOR UPDATE OF l SKIP LOCKED LIMIT %s''', (limit,)).fetchall()
         if not claimed:
+            return 0
+        if len(claimed) < min_batch and (max_wait_seconds is None
+                                         or claimed[0]['waited_seconds'] < max_wait_seconds):
             return 0
         # Lease them for an hour: other workers skip them and a failed pass retries soon.
         connection.execute("UPDATE public.monday_item_lifecycle l SET recheck_after=now()+interval '1 hour' "

@@ -831,6 +831,7 @@ def test_idle_worker_checks_active_items_in_bulk_and_queues_only_archived_ones(a
     known_active(c)
     observe(c, 'hidden_items', '302', state='archived')
     due(c, ('subitems', '201'), ('hidden_items', '302'))
+    c.execute("UPDATE monday_item_lifecycle SET recheck_after=now()-interval '61 minutes' WHERE monday_id='201'")
     monday = Monday({'201': still_active('201', 'subitems', '101'), '302': item('302', 'hidden_items', 'archived')})
 
     assert life.run_once(c, monday) is True
@@ -838,6 +839,27 @@ def test_idle_worker_checks_active_items_in_bulk_and_queues_only_archived_ones(a
     assert archive.state_row(c, 'subitems', '201')['state_event_key'].startswith('periodic-check:')
     assert [(kind, ident, cause) for kind, ident, cause, _ in queued(c)] == [
         ('reconcile', '302', 'periodic_lifecycle_check')]
+
+
+@pytest.mark.parametrize('waited,batch,checked', [
+    ('1 second', 200, False),   # A lone due item waits for a full batch...
+    ('61 minutes', 200, True),  # ...or until it has waited an hour.
+    ('1 second', 2, True),      # A full batch is checked at once.
+])
+def test_idle_worker_waits_for_a_full_batch_or_an_hour(archive_db, monkeypatch, waited, batch, checked):
+    c, _ = archive_db
+    known_active(c)
+    due(c, ('subitems', '201'), ('hidden_items', '301'))
+    c.execute("UPDATE monday_item_lifecycle SET recheck_after=now()-%s::interval WHERE monday_id='201'", (waited,))
+    monkeypatch.setattr(archive, 'PERIODIC_BATCH', batch)
+    monday = Monday({'201': still_active('201', 'subitems', '101'), '301': still_active('301', 'hidden_items')})
+
+    assert life.run_once(c, monday) is checked
+
+    assert bool(monday.calls) is checked
+    for key in (('subitems', '201'), ('hidden_items', '301')):
+        # Waiting claims nothing: the items stay due, not leased for an hour.
+        assert (days_to_next_check(c, *key) > 5.2) if checked else (days_to_next_check(c, *key) < 0)
 
 
 def test_periodic_checks_can_be_paused(archive_db, monkeypatch):
